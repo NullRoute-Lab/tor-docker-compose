@@ -1,0 +1,9 @@
+11bc70d7d91454c3ae8e8ddcae5340d20f4ddd88a12a8cd4d40e561bac52df53  aether-linux-x86_64-musl.tar.gz  https://github.com/CluvexStudio/Aether/releases/download/v2.3.0/aether-linux-x86_64-musl.tar.gz
+83d19d655f1a5cdbc4f19f4e12f9c908f2ad12a441e475ba2947e14b6c7d4554  aether-linux-aarch64-musl.tar.gz  https://github.com/CluvexStudio/Aether/releases/download/v2.3.0/aether-linux-aarch64-musl.tar.gz
+380d2c8655b33db818adf407c706d52d14c2ab1764e702e91f356a7d7d9c3c98  warp-plus_linux-amd64.zip  https://github.com/bepass-org/warp-plus/releases/download/v1.2.6/warp-plus_linux-amd64.zip
+c0b430c117eaa33513fa012aca983303ee88a4bda0f935dc62ff016109e492f3  warp-plus_linux-arm64.zip  https://github.com/bepass-org/warp-plus/releases/download/v1.2.6/warp-plus_linux-arm64.zip
+4aa7737009a9f06b9f4957c4fc12932ae0cd2039471d2ae4e5d4666ffeb40a2e  tun2socks-linux-amd64.zip  https://github.com/xjasonlyu/tun2socks/releases/download/v2.5.2/tun2socks-linux-amd64.zip
+b83bc4961b33aa3ec0399c801a97c2c47766462991ffa488a4cbaee1ab3e0bff  tun2socks-linux-arm64.zip  https://github.com/xjasonlyu/tun2socks/releases/download/v2.5.2/tun2socks-linux-arm64.zip
+1a84363d074c3174a50cbf2c9b6dbf19143e627e2dc54ac0c312ec10b55c967f  aether-2.3.0-source.tar.gz  https://codeload.github.com/CluvexStudio/Aether/tar.gz/6175b67df370ab856bcee07fe85b524031903956
+2d7cad852ec4cd4b4ac230bdb1713f2aa360cb6113c80b00e1658f5f9f35a95e  dpyproxy-1.0.0-source.tar.gz  https://codeload.github.com/UPB-SysSec/DPYProxy/tar.gz/61a1fa2d9495dcbc9e4ecc3eab546f0bf7a3b902
+3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  tun2socks-2.5.2-LICENSE  https://raw.githubusercontent.com/xjasonlyu/tun2socks/v2.5.2/LICENSE

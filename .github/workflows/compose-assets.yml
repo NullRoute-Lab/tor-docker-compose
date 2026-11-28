@@ -1,0 +1,89 @@
+name: Publish Compose project downloads
+
+on:
+  push:
+    branches: [main, mirror/compose-assets-v1]
+    paths:
+      - assets/mirror.lock
+      - .github/workflows/compose-assets.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: compose-assets-v1
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: compose-assets-v1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish original archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d)
+          manifest="$GITHUB_WORKSPACE/assets/mirror.lock"
+          verify_release() {
+            local downloaded
+            downloaded=$(mktemp -d)
+            gh release download "$TAG" --dir "$downloaded"
+            (cd "$downloaded" && sha256sum -c <(awk '{print $1 "  " $2}' "$manifest"))
+            cmp "$downloaded/PROVENANCE.txt" "$manifest"
+            diff "$downloaded/SHA256SUMS" <(awk '{print $1 "  " $2}' "$manifest")
+          }
+          if [[ $(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null) == false ]]; then
+            verify_release
+            exit 0
+          fi
+          awk '{print $1 "  " $2}' "$manifest" > "$out/SHA256SUMS"
+          cp "$manifest" "$out/PROVENANCE.txt"
+          while read -r sha name url; do
+            curl --fail --location --silent --show-error --retry 3 "$url" -o "$out/$name"
+          done < "$manifest"
+          (cd "$out" && sha256sum -c SHA256SUMS)
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --latest=false \
+              --title 'Compose dependency mirror v1' --notes 'Original dependency archives and corresponding source or license files. See PROVENANCE.txt for origins and SHA256SUMS for integrity checks.'
+          fi
+          gh release upload "$TAG" "$out"/* --clobber
+          verify_release
+          gh release edit "$TAG" --draft=false --latest=false
+
+  build:
+    needs: mirror
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build project images and validate Tor templates
+        run: |
+          set -eu
+          docker compose config --quiet
+          docker compose --profile aether config --quiet
+          docker compose --profile aether build multitor2 aether2
+          docker compose --profile aether run --rm --no-deps -T aether2 --version
+          image=$(docker compose config --images multitor2)
+          docker run --network none --rm --entrypoint sh -v "$PWD/multitor/templates:/templates:ro" "$image" -ec '
+            test -x /usr/bin/conjure-client
+            for template in /templates/tor/*.cfg; do
+              tor --verify-config -f "$template" --DisableNetwork 1 --SocksPort 9050 --DataDirectory /tmp/tor-test
+            done'
+          docker build -t compose-check-warp ./warp
+          docker build -t compose-check-dpyproxy ./dpyproxy
+          docker run --network none --rm compose-check-dpyproxy --help

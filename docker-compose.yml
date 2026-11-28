@@ -26,9 +26,9 @@ services:
     environment:
       ## More Instances = More Untracability + More Chance Of Good Circuits & Less Top_N_Proxies = Better Ping & Balanced Top_N_Proxies = More Speed Due To Good Circuits Concurrency
       ## For Time-Sensitive Stuff Such As Gaming And Realtime Messaging Better To Use Ping Check & For Speed-Sensitive Stuff Better To Use Download Check (TODO: Two Separate Socks5 Server)
-      - TOR_INSTANCES=26 # Default number of Tor instances, can be overridden in .env file or by CLI, 2x number of templates for default is preferred, 4x number of templates for high-restricted networks is preferred, for custom cases such as snowflake only or snowflake + relay scanner only you would assign high quantity for maximum chance of connection, regardless of number of instances the maximum bootstrap time is 30 minutes.
+      - TOR_INSTANCES=${TOR_INSTANCES:-26} # Default number of Tor instances, can be overridden in .env file or by CLI, 2x number of templates for default is preferred, 4x number of templates for high-restricted networks is preferred, for custom cases such as snowflake only or snowflake + relay scanner only you would assign high quantity for maximum chance of connection, regardless of number of instances the maximum bootstrap time is 30 minutes.
       - PROXY_MODE=custom_lb # Proxy Mode Options: socks, custom_lb
-      - LB_Top_N_Proxies=4 # number of proxies to roundrobin for custom_lb, for networks with high interrupts and dpi the higher number is better but it may affect speed inversely
+      - LB_Top_N_Proxies=${LB_Top_N_Proxies:-4} # number of proxies to roundrobin for custom_lb, for networks with high interrupts and dpi the higher number is better but it may affect speed inversely
       # - LB_Algorithm=sequential # sequential algorithm will retry each request sequentially sorted by check mode
       - LB_Check_Mode=1 # 0 = ping check, 1 = download check, ping might be a better choice for networks with high interrupts and dpi
     cap_add:
@@ -77,6 +77,23 @@ services:
       - "2080:1080"   # Psiphon SOCKS
       - "9080:8080"   # Psiphon HTTP
     restart: always
+
+  aether2:
+    profiles: ["aether"]
+    build: ./aether
+    depends_on:
+      - multitor2
+    environment:
+      AETHER_SOCKS: "0.0.0.0:1819"
+      AETHER_UPSTREAM: "socks5://multitor2:16378"
+      AETHER_QUICK_RECONNECT: "1"
+      AETHER_LOG_LEVEL: "info"
+    command: ["--masque", "--h2", "--turbo", "-4", "--config", "/config/aether.toml"]
+    volumes:
+      - ./aether/config:/config:Z
+    ports:
+      - "127.0.0.1:1819:1819"
+    restart: unless-stopped
 
   # Note 1: Doesn't Work As Tor Socks5 Doesn't Support UDP Protocol.
   # Note 2: But It May Work With Psiphon
