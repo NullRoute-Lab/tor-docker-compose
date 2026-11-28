@@ -143,10 +143,11 @@ class ScannerGuardTest(unittest.TestCase):
             docker.chmod(0o700)
             env = {"PATH": f"{tmp}:/usr/bin:/bin"}
             for states, expected in [
-                    (["abc exited t hup always"], []),
-                    (["abc running t hup always", "abc exited t hup always"], ["refresh", "scan"]),
-                    (["abc running t hup always", "def running u hup always"], ["refresh", "scan"]),
-                    (["abc running t hup always"] * 2, ["refresh", "scan", "exec --user 0 abc sh -c kill -HUP 1"])]:
+                    (["abc exited t private hup always"], []),
+                    (["abc running t private hup always", "abc exited t private hup always"], ["refresh", "scan"]),
+                    (["abc running t private hup always", "def running u private hup always"], ["refresh", "scan"]),
+                    (["abc running t shared hup always"] * 2, ["refresh", "scan"]),
+                    (["abc running t private hup always"] * 2, ["refresh", "scan", "exec --user 0 abc sh -c kill -HUP 1"])]:
                 (tmp / "actions").write_text("")
                 (tmp / "states").write_text("\n".join(states) + "\n")
                 subprocess.run(["bash", "run_local_scan.sh"], env=env, cwd=tmp, check=True, capture_output=True)

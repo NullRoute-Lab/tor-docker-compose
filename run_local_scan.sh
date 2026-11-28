@@ -2,7 +2,9 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 
-inspect='{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{index .Config.Labels "io.github.nullroute-lab.multitor.reload"}} {{.HostConfig.RestartPolicy.Name}}'
+inspect='{{.Id}} {{.State.Status}} {{.State.StartedAt}} '
+inspect+='{{if or (eq .HostConfig.PidMode "") (eq .HostConfig.PidMode "private")}}private{{else}}shared{{end}} '
+inspect+='{{index .Config.Labels "io.github.nullroute-lab.multitor.reload"}} {{.HostConfig.RestartPolicy.Name}}'
 initial=$(docker inspect --type container --format "$inspect" multitor2)
 read -r id status _ <<< "$initial"
 if [[ $status != running ]]; then
@@ -17,7 +19,7 @@ bash utils/tor-relay-scanner/start.sh
 current=$(docker inspect --type container --format "$inspect" multitor2)
 if [[ $current != "$initial" ]]; then
     echo "Container state changed during the scan. Templates are ready for the next start."
-elif [[ $current == *" hup always" || $current == *" hup unless-stopped" ]]; then
+elif [[ $current == *" private hup always" || $current == *" private hup unless-stopped" ]]; then
     # Docker's kill API marks the stop as manual. Signal PID 1 from its own namespace
     # so the restart policy applies, while exec itself still requires a running container.
     if docker exec --user 0 "$id" sh -c 'kill -HUP 1'; then
