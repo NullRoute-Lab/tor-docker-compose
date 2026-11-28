@@ -48,6 +48,8 @@ RUN chmod +x setup.sh && \
 COPY startup.sh /usr/local/bin/startup.sh
 RUN chmod +x /usr/local/bin/startup.sh
 
+LABEL io.github.nullroute-lab.multitor.reload="hup"
+
 # Expose the default HAProxy port
 EXPOSE 16379
 

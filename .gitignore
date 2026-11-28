@@ -2,3 +2,7 @@ tor/data
 psiphon/ca.psiphon.PsiphonTunnel.tunnel-core
 psiphon/custom
 aether/config/
+.env
+multitor/templates/tor/.collector-revision
+multitor/templates/.bridge-refresh-*/
+utils/tor-relay-scanner/.scan-*/

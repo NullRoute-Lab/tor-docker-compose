@@ -17,7 +17,9 @@ This repository provides a powerful, privacy-preserving stack combining Tor, mul
 
 ## Keeping Relays Fresh (Automation)
 
-To keep your Tor relays fresh and maintain optimal performance, the `run_local_scan.sh` script automatically scans for unblocked relays based on your specific ISP and restarts MultiTor. This script automates scanning for relays, updating the Tor configuration templates, and restarting `multitor2` gracefully so it picks up the freshly scanned relays. Since users run different Linux distros, you can choose from the two automation options below.
+The local scan runs only while `multitor2` is running. It verifies the four first-party bridge lists together, scans relays, and asks the same running container to reload. Older images pick up templates on their next start. Choose the scheduling option for your distribution.
+
+The updater preserves local bridge additions, exclusions and routing directives. It checks Collector ancestry and Tor syntax before installing the complete set on Linux. A loss above 10% in any public list requires review and `--accept-removals FULL_COMMIT`. For an offline refresh from a reviewed Collector checkout, run `bash update_templates.sh --collector-dir /path/to/Tor-Bridges-Collector --tor-image LOCAL_IMAGE`.
 
 ### Option A: Crontab (For Raspberry Pi / Debian / Ubuntu)
 

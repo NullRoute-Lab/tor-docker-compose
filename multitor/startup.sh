@@ -12,6 +12,10 @@ fi
 
 echo "Starting multitor with $TOR_INSTANCE_COUNT Tor instances..."
 
+# A scan signals this running PID only. Docker's configured restart policy
+# then starts a fresh instance with the updated templates.
+trap 'exit 0' HUP
+
 # Execute multitor
 # The user is root because we are in a container.
 # Ports for SOCKS and Control are internal to the container.
@@ -34,4 +38,5 @@ multitor \
 if [ ! -f /tmp/multitor.log ]; then
     touch /tmp/multitor.log
 fi
-tail -f /tmp/multitor.log
+tail -f /tmp/multitor.log &
+wait "$!"
