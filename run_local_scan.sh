@@ -18,8 +18,15 @@ current=$(docker inspect --type container --format "$inspect" multitor2)
 if [[ $current != "$initial" ]]; then
     echo "Container state changed during the scan. Templates are ready for the next start."
 elif [[ $current == *" hup always" || $current == *" hup unless-stopped" ]]; then
-    docker kill --signal HUP "$id" >/dev/null
-    echo "Requested reload of the running MultiTor instance."
+    # Docker's kill API marks the stop as manual. Signal PID 1 from its own namespace
+    # so the restart policy applies, while exec itself still requires a running container.
+    if docker exec --user 0 "$id" sh -c 'kill -HUP 1'; then
+        echo "Requested reload of the running MultiTor instance."
+    elif [[ $(docker inspect --type container --format "$inspect" multitor2) != "$initial" ]]; then
+        echo "Container state changed before reload."
+    else
+        exit 1
+    fi
 else
     echo "Templates are ready for the next start of this MultiTor image."
 fi

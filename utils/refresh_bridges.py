@@ -30,8 +30,8 @@ class RefreshError(Exception):
     pass
 
 
-def run(args, data=None):
-    result = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+def run(args, data=None, env=None):
+    result = subprocess.run(args, input=data, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if result.returncode:
         # curl options, Tor diagnostics and Git output may contain private data.
         raise RefreshError(f"{Path(args[0]).name} failed (exit {result.returncode})")
@@ -112,7 +112,7 @@ class Collector:
                 raise RefreshError("first-party Collector is behind its upstream")
 
     def git(self, *args):
-        return run(["git", "--no-lazy-fetch", "-C", self.directory, *args])
+        return run(["git", "-C", self.directory, *args], env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
 
     def require_ancestor(self, previous):
         if previous == self.rev:
@@ -230,6 +230,8 @@ def refresh(args):
             additions, suppressed = local - old, old - local
             desired = [row for row in incoming[kind] if row not in suppressed]
             desired.extend(sorted(additions - new))
+            if not desired:
+                raise RefreshError(f"no active bridges would remain in {kind}")
             path.write_text(replace_bridges(text, desired))
             verify(path, args.tor_image)
             print(f"{kind}: {len(desired)} active, {len(removed)} public removals, {len(additions-new)} local-only", flush=True)

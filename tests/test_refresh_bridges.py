@@ -146,7 +146,7 @@ class ScannerGuardTest(unittest.TestCase):
                     (["abc exited t hup always"], []),
                     (["abc running t hup always", "abc exited t hup always"], ["refresh", "scan"]),
                     (["abc running t hup always", "def running u hup always"], ["refresh", "scan"]),
-                    (["abc running t hup always"] * 2, ["refresh", "scan", "kill --signal HUP abc"])]:
+                    (["abc running t hup always"] * 2, ["refresh", "scan", "exec --user 0 abc sh -c kill -HUP 1"])]:
                 (tmp / "actions").write_text("")
                 (tmp / "states").write_text("\n".join(states) + "\n")
                 subprocess.run(["bash", "run_local_scan.sh"], env=env, cwd=tmp, check=True, capture_output=True)
