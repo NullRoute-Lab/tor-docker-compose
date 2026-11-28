@@ -16,28 +16,26 @@ RUN echo "https://dl-cdn.alpinelinux.org/alpine/edge/main/" >> /etc/apk/reposito
     apk add --no-cache $BUILD_PACKAGES $PACKAGES $PYTHON_PACKAGES && \
     update-ca-certificates
 
-# Build and install Snowflake Pluggable Transport
-# RUN wget -qO /usr/bin/snowflake-client \
-#     "https://github.com/PacketCipher/tor-pluggable-snowflake/releases/download/v0.1.0/snowflake-client-linux-amd64-musl" && \
-#     chmod +x /usr/bin/snowflake-client
-
-# Build and install Conjure Pluggable Transport
-RUN if [ "$TARGETARCH" = "amd64" ]; then \
-        wget -qO /usr/bin/conjure-client "https://github.com/NullRoute-Lab/tor-conjure/releases/download/v0.1.0-arm1/conjure-client-linux-amd64-musl"; \
-    elif [ "$TARGETARCH" = "arm64" ]; then \
-        wget -qO /usr/bin/conjure-client "https://github.com/NullRoute-Lab/tor-conjure/releases/download/v0.1.0-arm1/conjure-client-linux-arm64-musl"; \
-    else \
-        echo "Unsupported architecture: $TARGETARCH"; \
-        exit 1; \
-    fi && \
-    chmod +x /usr/bin/conjure-client
+COPY conjure.sha256 /tmp/conjure.sha256
+RUN set -eu; \
+    case "${TARGETARCH:-$(apk --print-arch)}" in \
+        amd64|x86_64) arch=amd64 ;; \
+        arm64|aarch64) arch=arm64 ;; \
+        *) echo "Unsupported Conjure architecture" >&2; exit 1 ;; \
+    esac; \
+    cd /tmp; asset="conjure-client-linux-${arch}-musl"; \
+    wget -O "$asset" "https://github.com/NullRoute-Lab/tor-conjure/releases/download/v0.1.0-arm1/$asset"; \
+    grep -F "  $asset" conjure.sha256 | sha256sum -c -; \
+    chmod 0755 "$asset"; mv "$asset" /usr/bin/conjure-client
 
 # Set up application directory
 WORKDIR /usr/src/app
 
 # Install multitor
-ADD "https://api.github.com/repos/NullRoute-Lab/multitor/commits?per_page=1" /usr/src/latest_commit
-RUN git clone https://github.com/NullRoute-Lab/multitor.git .
+ARG MULTITOR_REV=77103fb2d1cf5a3181c75a601f1bfc241cec3625
+RUN git init . && git remote add origin https://github.com/NullRoute-Lab/multitor.git && \
+    git fetch --depth 1 origin "$MULTITOR_REV" && git checkout --detach FETCH_HEAD && \
+    test "$(git rev-parse HEAD)" = "$MULTITOR_REV"
 RUN chmod +x setup.sh && \
     ./setup.sh install && \
     # Create log folders required by multitor

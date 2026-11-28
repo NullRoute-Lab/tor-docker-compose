@@ -96,3 +96,23 @@ For the automated workflow to commit the seeded cache back to your repository, y
 Thanks to the automated cache seeding, deploying this stack on a new device is completely hands-off.
 
 When you clone this repository and run `docker compose up -d` for the first time, the `psiphon2` container utilizes a smart `entrypoint`. It detects the "cold start" (absence of the existing config) and instantly injects the pre-seeded cache from the `psiphon-seed/` directory into its configuration folder. This allows Psiphon to bypass the initial long bootstrapping process and connect immediately.
+
+## Aether over MultiTor
+
+The optional `aether2` service runs Aether 2.3.0 over the existing `multitor2:16378` SOCKS endpoint using MASQUE over HTTP/2. Its SOCKS listener is available on the workstation at `127.0.0.1:1819`. Its identity persists under `aether/config/`.
+
+```sh
+docker compose --profile aether config --services
+TOR_INSTANCES=11 docker compose --profile aether up -d --build aether2
+curl --proxy socks5h://127.0.0.1:1819 https://example.org/
+```
+
+The second command can recreate the MultiTor service. Schedule it when an interruption is acceptable. Existing installations can keep their own instance count and `LB_Top_N_Proxies` in the environment or in `.env`. The repository defaults are 26 and 4. The shipped templates and both refresh scripts now select US middle and exit relays, and use Tor's circuit timing defaults.
+
+## Project downloads
+
+The MultiTor image builds the reviewed `77103fb` revision from `NullRoute-Lab/multitor`. Conjure on amd64 and arm64 comes from the organization's `tor-conjure` release. The bridge refresh script reads `NullRoute-Lab/Tor-Bridges-Collector`.
+
+Aether, the optional WARP and tun2socks binaries, and the DPYProxy source archive are downloaded from this repository's [Compose asset release](https://github.com/NullRoute-Lab/tor-docker-compose/releases/tag/compose-assets-v1). Each build verifies SHA-256 before installation. DPYProxy is pinned to v1.0.0, which supports this stack's command-line options. The [mirror manifest](assets/mirror.lock) records the original versions, sources and digests. The publishing workflow checks downloaded bytes against those pins. Use a new release tag for changed bytes.
+
+The mirror covers project artifacts. Base images, the Psiphon container image, distribution packages and Python packages use their existing registries. Live bridge registration, Tor traffic and Psiphon's signed server-list refresh still contact their network services.

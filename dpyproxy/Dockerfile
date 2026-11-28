@@ -9,11 +9,12 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-# Install git.
-RUN apt-get update && apt-get install -y git
-
-# Clone the repository from GitHub.
-RUN git clone https://github.com/UPB-SysSec/DPYProxy.git .
+COPY assets.sha256 /tmp/assets.sha256
+RUN set -eu; \
+    cd /tmp; asset=dpyproxy-1.0.0-source.tar.gz; \
+    curl -fsSL "https://github.com/NullRoute-Lab/tor-docker-compose/releases/download/compose-assets-v1/$asset" -o "$asset"; \
+    sha256sum -c assets.sha256; \
+    tar -xzf "$asset" --strip-components=1 -C /app; rm "$asset"
 
 # Download dependencies as a separate step to take advantage of Docker's caching.
 RUN pip install -r requirements.txt

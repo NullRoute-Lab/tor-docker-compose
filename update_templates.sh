@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-BASE_URL="https://raw.githubusercontent.com/scriptzteam/Tor-Bridges-Collector/refs/heads/main"
+BASE_URL="https://raw.githubusercontent.com/NullRoute-Lab/Tor-Bridges-Collector/refs/heads/main"
 TEMPLATE_DIR="multitor/templates/tor"
 
 # Optional SOCKS5 proxy
@@ -62,18 +62,8 @@ EOF
         [[ -n "$line" ]] && echo "Bridge $line" >> "$output_file"
     done <<< "$bridges"
 
-    cat >> "$output_file" <<'EOF'
-
-# Static Path #
-ExitNodes CBCC85F335E20705F791CFC8685951C90E24134D,E8AD8C4FDC3FE152150C005BB2EAA6A0990B74DF,74C0C2705DB1192C03F19F7CD1BB234843B1A81F
-MiddleNodes ED9A731373456FA071C12A3E63E2C8BEF0A6E721,5DB9AE27A44EB7B476CC04A66C67A71C97A001E6,9AB93B5422149E5DFF4BE6A3814E2F6D9648DB6A,844AE9CAD04325E955E2BE1521563B79FE7094B7,CC701FCE86D6AF95FC3D5B71645D3430794910C1
-StrictNodes 1
-
-CircuitBuildTimeout 60
-# NewCircuitPeriod 3600
-NewCircuitPeriod 86400
-MaxCircuitDirtiness 86400
-EOF
+    printf '\n' >> "$output_file"
+    cat "$(dirname "$0")/utils/tor-path.conf" >> "$output_file"
 
     echo "Generated: $output_file"
 }

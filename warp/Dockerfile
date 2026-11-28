@@ -18,16 +18,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Set the working directory
 WORKDIR /app
 
-# Download and install tun2socks
-RUN wget https://github.com/xjasonlyu/tun2socks/releases/download/v2.5.2/tun2socks-linux-${TARGETARCH}.zip \
-    && unzip tun2socks-linux-${TARGETARCH}.zip \
-    && mv tun2socks-linux-${TARGETARCH} /usr/local/bin/tun2socks \
-    && rm tun2socks-linux-${TARGETARCH}.zip
-
-# Download and extract the warp-plus binary
-RUN curl -L -o warp-plus.zip https://github.com/bepass-org/warp-plus/releases/download/v1.2.6/warp-plus_linux-${TARGETARCH}.zip \
-    && unzip warp-plus.zip \
-    && rm warp-plus.zip
+COPY assets.sha256 /tmp/assets.sha256
+RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in amd64|arm64) ;; *) echo "Unsupported WARP architecture" >&2; exit 1 ;; esac; \
+    for asset in "tun2socks-linux-${arch}.zip" "warp-plus_linux-${arch}.zip"; do \
+        curl -fsSL "https://github.com/NullRoute-Lab/tor-docker-compose/releases/download/compose-assets-v1/$asset" -o "$asset"; \
+        grep -F "  $asset" /tmp/assets.sha256 | sha256sum -c -; \
+        unzip -o "$asset"; rm "$asset"; \
+    done; \
+    mv "tun2socks-linux-${arch}" /usr/local/bin/tun2socks
 
 # Make the binaries executable
 RUN chmod +x warp-plus /usr/local/bin/tun2socks
