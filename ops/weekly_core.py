@@ -191,6 +191,7 @@ def smoke(image, new_core):
     TOR_PT_MANAGED_TRANSPORT_VER=1 TOR_PT_CLIENT_TRANSPORTS=conjure \
       TOR_PT_STATE_LOCATION=/tmp/ timeout 3 conjure-client </dev/null >/tmp/plugin 2>/dev/null || :
     grep -qx 'VERSION 1' /tmp/plugin
+    grep -q "^CMETHOD conjure socks5 " /tmp/plugin
     grep -qx 'CMETHODS DONE' /tmp/plugin
     """
     if new_core:

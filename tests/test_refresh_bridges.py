@@ -289,3 +289,20 @@ class VersionTest(unittest.TestCase):
         fixture.checked = (datetime.now(timezone.utc) - timedelta(days=11)).isoformat()
         with self.assertRaises(refresh.RefreshError):
             refresh.Collector(None)
+
+
+class StatusBranchTests(unittest.TestCase):
+    def test_receipt_requires_same_main_and_recent_check(self):
+        rev, status = "1" * 40, "2" * 40
+        checked = datetime.now(timezone.utc).isoformat()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(refresh, "run"), \
+                patch.object(refresh.Collector, "git", side_effect=[rev.encode(), status.encode()] * 3), \
+                patch.object(refresh, "download") as fetch:
+            for ref, when in [(status, checked), (rev, "2000-01-01T00:00:00Z"), (rev, checked)]:
+                fetch.return_value = json.dumps(dict(revision=ref, checked_at=when,
+                                                     feed_sha256="3"*64)).encode()
+                if ref == rev and when == checked:
+                    self.assertEqual(refresh.Collector(None, Path(tmp)).rev, rev)
+                else:
+                    with self.assertRaises(refresh.RefreshError):
+                        refresh.Collector(None, Path(tmp))

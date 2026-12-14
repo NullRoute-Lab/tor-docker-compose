@@ -188,6 +188,7 @@ class Collector:
         self.cache = cache
         self.metadata = None
         self.downloads = 0
+        self.retain = set()
         if directory:
             self.rev = commit_id(self.git("rev-parse", "HEAD").decode().strip())
         elif cache:
@@ -279,6 +280,7 @@ class Collector:
             # Git tree mode and size are checked even for an existing object.
             # Unrelated changes and weekly checks leave cached datasets untouched.
             obj = commit_id(blobs[name][0])
+            self.retain.add(obj)
             if self.cache:
                 path = self.cache / obj
                 if (not path.is_symlink() and path.is_file() and path.stat().st_size <= LIMIT):
@@ -509,6 +511,13 @@ def refresh(args):
             baseline = incoming if previous == source.rev else source.lists(previous)
         else:
             baseline = {kind: migration(parent, kind) for kind in KINDS}
+        # Keep the new and previous public objects. A failed transfer never
+        # removes an object. Leave unrelated files and the metadata repo alone.
+        retain = getattr(source, "retain", None)
+        if isinstance(retain, set) and len(retain) >= len(KINDS) + 1 and previous != source.rev:
+            for entry in cache.iterdir():
+                if re.fullmatch(r"[a-f0-9]{40}", entry.name) and entry.name not in retain:
+                    entry.unlink()
         print("Downloaded bridge lists:", getattr(source, "downloads", 0))
         layer = parent / PRIVATE
         private = json.loads(layer.read_text()) if layer.exists() else {}

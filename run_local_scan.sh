@@ -17,6 +17,17 @@ failed=0
 python3 -B utils/refresh_bridges.py --template-dir "$target" --tor-image "$image" "$@" || failed=$?
 [[ $(docker inspect --type container --format "$inspect" multitor2) == "$initial" && ! -e stopped ]] || exit 0
 if [[ $target == pool/tor && ${REMOTE_ONLY:-0} != 1 ]]; then
+    # The two log directories have size-limited backing. Retain the newest
+    # diagnostics and bound old active files without signalling any process.
+    docker exec "$id" sh -ec '
+        for file in /var/log/tor/notices_*.log /usr/src/app/log/stdout.log; do
+            [ -f "$file" ] && [ ! -L "$file" ] || continue
+            if [ "$(stat -c %s "$file")" -gt 1048576 ]; then
+                [ ! -L "$file.previous" ] || continue
+                tail -c 65536 "$file" > "$file.previous"
+                : > "$file"
+            fi
+        done'
     python3 -B utils/select_bridges.py "$PWD" "$image" --container "$id"
 fi
 exit "$failed"
