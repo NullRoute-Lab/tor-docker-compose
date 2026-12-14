@@ -21,3 +21,7 @@ previous-selection/
 psiphon/preseed
 maintenance.lock
 stopped
+.pending-*
+.scheduler-*
+revisions/
+stack.json
