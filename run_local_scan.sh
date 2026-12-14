@@ -13,6 +13,7 @@ read -r id status _ image <<< "$initial"
 [[ $status == running && ! -e stopped ]] || exit 0
 target=multitor/templates/tor
 if [[ -d pool/tor ]]; then target=pool/tor; fi
+if [[ $target == pool/tor && ${REMOTE_ONLY:-0} != 1 ]]; then touch .pending-selection; fi
 failed=0
 python3 -B utils/refresh_bridges.py --template-dir "$target" --tor-image "$image" "$@" || failed=$?
 [[ $(docker inspect --type container --format "$inspect" multitor2) == "$initial" && ! -e stopped ]] || exit 0
@@ -28,6 +29,8 @@ if [[ $target == pool/tor && ${REMOTE_ONLY:-0} != 1 ]]; then
                 : > "$file"
             fi
         done'
+    [[ ! -e stopped && $(docker inspect --type container --format "$inspect" multitor2) == "$initial" ]] || exit 0
     python3 -B utils/select_bridges.py "$PWD" "$image" --container "$id"
+    rm -f .pending-selection
 fi
 exit "$failed"

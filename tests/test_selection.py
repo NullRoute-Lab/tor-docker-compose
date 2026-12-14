@@ -23,3 +23,10 @@ class SelectionTests(unittest.TestCase):
     def test_no_guessing(self):
         self.assertFalse(sb.observe({}, {"probes": {"9000": {"ok": True}}}, 1))
         self.assertFalse(sb.observe({}, {"probes": {"9000": {"ok": False}}}, 1))
+
+    def test_backend_speed_must_not_be_guessed_as_guard_speed(self):
+        p = dict(checked=1, guard_sha256="g", ok=True, latency_ms=300, speed_bps=99999)
+        for key in (None, "other", "g"):
+            p["speed_guard_sha256"] = key
+            value = sb.observe({}, {"probes": {"9000": p}}, 1)["g"]["speed"]
+            self.assertEqual(value, 99999 if key == "g" else 0)

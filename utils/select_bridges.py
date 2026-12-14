@@ -35,9 +35,12 @@ def observe(scores, health, now):
         if stamp <= score.get("seen", 0):
             continue
         ms = probe["latency_ms"]
+        # Speed is usually measured on a separate SOCKS circuit. Its backend
+        # rate cannot be assigned to this guard without independent evidence.
+        rate = probe.get("speed_bps") if probe.get("speed_guard_sha256") == key else 0
         score.update(seen=stamp, hits=min(score.get("hits", 0) + 1, 16),
                      ms=(score.get("ms", ms) * 3 + ms) / 4,
-                     speed=probe.get("speed_bps") or score.get("speed", 0))
+                     speed=rate or 0)
     return {k: v for k, v in scores.items() if now - v["seen"] < DAY * 7}
 
 
@@ -167,5 +170,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     health = read_health(args.container) if args.container else {}
     select(args.root, args.image, health)
-    if health:
+    if health and not (args.root / "stopped").exists():
         apply(args.root, args.container, health)

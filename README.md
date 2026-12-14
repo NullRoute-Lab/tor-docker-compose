@@ -29,7 +29,7 @@ docker compose --profile aether --profile warp up -d --no-build --pull never
 curl -fsS --noproxy '' --proxy socks5h://127.0.0.1:26378 --max-time 30 https://example.com/ -o /dev/null
 ```
 
-profiles if unwanted. WARP needs working registration and UDP. The chain
+Omit unwanted profiles. WARP needs working registration and UDP. The chain
 network has no route to the Internet except the explicit SOCKS service.
 Aether uses one designated MASQUE peer, configurable with AETHER_PEER.
 A successful tunnel depends on gateway support, the network and exit.

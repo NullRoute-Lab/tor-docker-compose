@@ -41,3 +41,18 @@ before deployment. The controller checks again under lock before loading any
 idle Tor template. If a scheduled job is interrupted, inspect the manifest,
 running IDs and previous.json before a manual retry. Use ops/stack status,
 ops/stack daily, ops/stack weekly, and ops/stack retry warp2 as needed.
+
+A failed preflight leaves the candidate available for the next retry. A private
+receipt binds its immutable image ID to the installed base, host architecture,
+approved revision and installer policy. A missing image, tag mismatch or damaged
+receipt forces fresh verification. Psiphon uses the platform digest directly and
+rechecks the local platform and executable before promotion. No rollback slot is
+written while a required preflight route is unavailable.
+
+Selection has its own pending marker. Retries repeat a failed or interrupted
+local evaluation, and skip it after local success. Readiness and throughput
+can use different circuits. Only a separately attributed speed measurement
+may influence guard selection. Backend measurements remain useful for load
+balancing. An explicit stack stop records intent immediately and waits for
+the maintenance lock, even during long downloads. A restarting or OOM-killed
+candidate triggers rollback. An ambiguous stop stays stopped for review.
