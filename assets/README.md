@@ -45,3 +45,21 @@ The signature authenticates the data. Redistribution rights and cold-start
 compatibility still need review before publishing a replacement. Keep any
 machine-specific boot cache private. Never seed over an existing identity or
 datastore, including when a server-list file is missing.
+
+# Cold start
+
+Use the MultiTor image's Python interpreter for `assets/seed.py`, mounting
+`psiphon-seed` read-only at `/seed` and the client's private storage at
+`/config`. Run the seeder and client as the owner of the prepared config.
+The wrapper `/bin/sh /client.sh` requires a preconfigured
+`/config/psiphon.config`. It bypasses the image's root entrypoint, including
+its environment-based configuration generation and user-management logic.
+Keep the upstream proxy in the actual file and isolate the client network.
+
+The compressed package alone did not populate a fresh datastore during an
+offline test. The seeder checks the pinned package, decodes its authenticated
+payload into a private file and never copies a database. The wrapper validates
+the payload again and passes `-serverList` only before any state exists.
+A warm launch ignores that file. Keep both SHA-256 values, the wrapper and
+the verified package synchronized in one reviewed commit. Run the tests from
+the repository root with `python3 -m unittest discover -s assets`.
