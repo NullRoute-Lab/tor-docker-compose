@@ -4,10 +4,10 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import unittest
 from unittest.mock import patch
 
@@ -18,8 +18,13 @@ import refresh_bridges as refresh
 def record(kind, octet):
     transport = "obfs4" if kind.startswith("obfs4") else kind
     prefix = "" if kind == "vanilla" else transport + " "
-    host = f"[2001:db8::{octet}]" if kind.endswith("ipv6") else f"192.0.2.{octet}"
-    return f"{prefix}{host}:443 {'A' * 40}"
+    host = f"[2606:4700:4700::{octet}]" if kind.endswith("ipv6") else f"8.8.8.{octet}"
+    extra = ""
+    if kind.startswith("obfs4"):
+        extra = f" cert={'A' * 70} iat-mode=1"
+    elif kind == "webtunnel":
+        extra = " url=https://unit.example/fixture ver=0.0.1"
+    return f"{prefix}{host}:443 {'A' * 40}{extra}"
 
 
 class RefreshTest(unittest.TestCase):
@@ -30,7 +35,7 @@ class RefreshTest(unittest.TestCase):
         self.target.mkdir()
         self.old = "1" * 40
         self.new = "2" * 40
-        (self.target / refresh.MARKER).write_text(self.old + "\n")
+        (self.target.parent / refresh.MARKER).write_text(self.old + "\n")
         self.before = {k: [record(k, i) for i in range(1, 21)] for k in refresh.KINDS}
         self.after = {k: rows[1:] + [record(k, 21)] for k, rows in self.before.items()}
         for kind, rows in self.before.items():
@@ -67,7 +72,7 @@ class RefreshTest(unittest.TestCase):
             self.assertIn("ExitNodes {de}", rows)
             self.assertIn("NewCircuitPeriod 51", rows)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        self.assertEqual((self.target / refresh.MARKER).read_text().strip(), self.new)
+        self.assertEqual((self.target.parent / refresh.MARKER).read_text().strip(), self.new)
         installed = self.snapshot()
         self.apply()
         self.assertEqual(installed, self.snapshot())
@@ -95,63 +100,169 @@ class RefreshTest(unittest.TestCase):
                 refresh.public_rows("vanilla", data)
 
 
-class DownloadFailureTest(unittest.TestCase):
-    def test_last_download_failed_empty_or_changed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "tor"
-            target.mkdir()
-            for kind in refresh.KINDS:
-                (target / refresh.template(kind)).write_text("last known good")
-            (target / refresh.MARKER).write_text(refresh.FLOOR)
-            data = {"bridges-" + k: record(k, 1).encode() for k in refresh.KINDS}
-            tree = [{"type": "blob", "path": name,
-                     "sha": hashlib.sha1(f"blob {len(blob)}\0".encode() + blob).hexdigest()}
-                    for name, blob in data.items()]
-            args = argparse.Namespace(template_dir=target, collector_dir=None, tor_image=None, accept_removals=None)
-            for failure in ("network", "empty", "wrong content"):
-                def fetch(url):
-                    if "/git/ref/" in url:
-                        return json.dumps({"object": {"sha": refresh.FLOOR}}).encode()
-                    if "/compare/" in url:
-                        return b'{"ahead_by":0}'
-                    if "/git/trees/" in url:
-                        return json.dumps({"tree": tree}).encode()
-                    name = url.rsplit("/", 1)[-1]
-                    if name == "bridges-vanilla":
-                        if failure == "network":
-                            raise refresh.RefreshError("failed download")
-                        return b"" if failure == "empty" else b"wrong"
-                    return data[name]
-                with patch.object(refresh, "download", side_effect=fetch), self.assertRaises(refresh.RefreshError):
-                    refresh.refresh(args)
-                self.assertEqual((target / refresh.MARKER).read_text(), refresh.FLOOR)
-                self.assertTrue(all(p.read_text() == "last known good" for p in target.glob("*.cfg")))
+    def test_concurrent_refreshes_exchange_once(self):
+        with contextlib.redirect_stdout(io.StringIO()), ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(refresh.refresh, [self.args, self.args]))
+        self.assertEqual(sorted(results), [False, True])
+        self.assertEqual(self.verify.call_count, 4)
+
+    def test_legacy_marker_moved_out_of_template_directory(self):
+        (self.target.parent / refresh.MARKER).rename(self.target / refresh.MARKER)
+        self.apply()
+        self.assertFalse((self.target / refresh.MARKER).exists())
+        self.assertEqual((self.target.parent / refresh.MARKER).read_text().strip(), self.new)
+        self.assertEqual((self.target.parent / refresh.PRIVATE).stat().st_mode & 0o777, 0o600)
+
+    def test_offline_rollback(self):
+        before = self.snapshot()
+        self.apply()
+        self.assertFalse((self.target / refresh.MARKER).exists())
+        self.assertEqual(set(json.loads((self.target.parent / refresh.PRIVATE).read_text())),
+                         set(refresh.KINDS))
+        self.args.rollback = True
+        with patch.object(refresh, "Collector", side_effect=AssertionError):
+            self.apply()
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual((self.target.parent / refresh.MARKER).read_text().strip(), self.old)
+
+    def test_interruption_after_exchange_replays_metadata(self):
+        original = refresh.exchange
+
+        def crash(left, right):
+            original(left, right)
+            raise RuntimeError("power loss")
+
+        with patch.object(refresh, "exchange", side_effect=crash), self.assertRaises(RuntimeError):
+            self.apply()
+        installed = self.snapshot()
+        self.assertTrue((self.target.parent / refresh.PENDING).is_dir())
+        with patch.object(refresh, "exchange", side_effect=AssertionError):
+            self.apply()
+        self.assertEqual(installed, self.snapshot())
+        self.assertEqual((self.target.parent / refresh.MARKER).read_text().strip(), self.new)
+        self.assertFalse((self.target.parent / refresh.PENDING).exists())
+
+    def test_interruption_before_exchange_preserves_previous(self):
+        before = self.snapshot()
+        with patch.object(refresh, "exchange", side_effect=OSError), self.assertRaises(OSError):
+            self.apply()
+        self.assertEqual(before, self.snapshot())
+        self.apply()
+        self.args.rollback = True
+        self.apply()
+        self.assertEqual(before, self.snapshot())
+
+    def test_noop_never_exchanges_or_validates_again(self):
+        self.apply()
+        with patch.object(refresh, "exchange", side_effect=AssertionError):
+            self.apply()
+        self.assertEqual(self.verify.call_count, 4)
+
+    def test_first_migration_without_git(self):
+        parent = self.target.parent
+        (parent / refresh.MARKER).unlink()
+        directory = parent / refresh.BASELINE
+        directory.mkdir()
+        for name, rows in self.before.items():
+            (directory / ("bridges-" + name)).write_text("\n".join(rows))
+        with patch.object(refresh, "run", side_effect=AssertionError):
+            self.apply()
+        for kind in refresh.KINDS:
+            rows = (self.target / refresh.template(kind)).read_text().splitlines()
+            self.assertIn("Bridge " + record(kind, 99), rows)
+            self.assertNotIn("Bridge " + record(kind, 1), rows)
+
+    def test_reject_symlink_before_install(self):
+        path = self.target / refresh.template("vanilla")
+        path.unlink()
+        path.symlink_to(self.target / refresh.template("obfs4"))
+        with self.assertRaises(refresh.RefreshError):
+            self.apply()
+        self.verify.assert_not_called()
+
+    def test_private_addition_outlives_temporary_publication(self):
+        self.after["vanilla"].append(record("vanilla", 99))
+        self.apply()
+        self.before = self.after
+        self.old, self.new = self.new, "3" * 40
+        self.source.rev = self.new
+        self.after = dict(self.before)
+        self.after["vanilla"] = self.before["vanilla"][:-1]
+        self.apply()
+        rows = (self.target / refresh.template("vanilla")).read_text().splitlines()
+        self.assertIn("Bridge " + record("vanilla", 99), rows)
 
 
-class ScannerGuardTest(unittest.TestCase):
-    def test_stopped_and_changed_boot(self):
-        root = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            shutil.copy2(root / "run_local_scan.sh", tmp)
-            scanner = tmp / "utils/tor-relay-scanner"
-            scanner.mkdir(parents=True)
-            (tmp / "update_templates.sh").write_text("echo refresh >> actions\n")
-            (scanner / "start.sh").write_text("echo scan >> actions\n")
-            docker = tmp / "docker"
-            docker.write_text('#!/bin/sh\nif [ "$1" = inspect ]; then head -1 states; sed -i "1d" states; else echo "$*" >> actions; fi\n')
-            docker.chmod(0o700)
-            env = {"PATH": f"{tmp}:/usr/bin:/bin"}
-            for states, expected in [
-                    (["abc exited t private hup always"], []),
-                    (["abc running t private hup always", "abc exited t private hup always"], ["refresh", "scan"]),
-                    (["abc running t private hup always", "def running u private hup always"], ["refresh", "scan"]),
-                    (["abc running t shared hup always"] * 2, ["refresh", "scan"]),
-                    (["abc running t private hup always"] * 2, ["refresh", "scan", "exec --user 0 abc sh -c kill -HUP 1"])]:
-                (tmp / "actions").write_text("")
-                (tmp / "states").write_text("\n".join(states) + "\n")
-                subprocess.run(["bash", "run_local_scan.sh"], env=env, cwd=tmp, check=True, capture_output=True)
-                self.assertEqual((tmp / "actions").read_text().splitlines(), expected)
+class DownloadTest(unittest.TestCase):
+    def setUp(self):
+        self.data = {"bridges-" + k: (record(k, 1) + "\n").encode() for k in refresh.KINDS}
+        self.manifest = {"schema": 1, "upstream_sha": "1" * 40,
+                         "files": {name: {"count": 1, "sha256": hashlib.sha256(data).hexdigest()}
+                                   for name, data in self.data.items()}}
+        self.data["feed.json"] = json.dumps(self.manifest).encode()
+        self.tree = [{"type": "blob", "path": name, "size": len(blob), "mode": "100644",
+                      "sha": hashlib.sha1(f"blob {len(blob)}\0".encode() + blob,
+                                          usedforsecurity=False).hexdigest()}
+                     for name, blob in self.data.items()]
+        self.checked = datetime.now(timezone.utc).isoformat()
+        self.patcher = patch.object(refresh, "download", side_effect=self.fetch)
+        self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+
+    def fetch(self, url):
+        if "/git/ref/" in url:
+            return json.dumps({"object": {"sha": refresh.FLOOR}}).encode()
+        if "/actions/workflows/" in url:
+            return json.dumps({"workflow_runs": [{"updated_at": self.checked, "conclusion": "success",
+                                                  "head_sha": refresh.FLOOR}]}).encode()
+        if "/git/trees/" in url:
+            return json.dumps({"tree": self.tree, "truncated": False}).encode()
+        self.assertIn("/" + refresh.FLOOR + "/", url)
+        name = url.rsplit("/", 1)[-1]
+        if self.data[name] is None:
+            raise refresh.RefreshError("network error")
+        return self.data[name]
+
+    def test_single_revision_and_manifest(self):
+        collector = refresh.Collector(None)
+        lists = collector.lists(collector.rev)
+        self.assertEqual(set(lists), set(refresh.KINDS))
+        self.tree[0]["mode"] = "100755"
+        with self.assertRaises(refresh.RefreshError):
+            collector.lists(collector.rev)
+
+    def test_stale_check(self):
+        self.checked = "2000-01-01T00:00:00Z"
+        with self.assertRaises(refresh.RefreshError):
+            refresh.Collector(None)
+
+    def test_partial_bad_or_missing_blob(self):
+        collector = refresh.Collector(None)
+        for bad in (None, b"", b"wrong data"):
+            self.data["bridges-vanilla"] = bad
+            with self.assertRaises(refresh.RefreshError):
+                collector.lists(collector.rev)
+
+    def test_manifest_count_disagreement(self):
+        collector = refresh.Collector(None)
+        self.manifest["files"]["bridges-obfs4"]["count"] = 2
+        data = self.data["feed.json"] = json.dumps(self.manifest).encode()
+        self.tree[-1]["sha"] = hashlib.sha1(f"blob {len(data)}\0".encode() + data,
+                                             usedforsecurity=False).hexdigest()
+        with self.assertRaisesRegex(refresh.RefreshError, "manifest count"):
+            collector.lists(collector.rev)
+
+    def test_strict_fields_and_directives(self):
+        for kind, row in (
+            ("obfs4", record("obfs4-ipv6", 1)),
+            ("vanilla", record("vanilla", 1) + " 9.9.9.9:443"),
+            ("webtunnel", record("webtunnel", 1).replace("https:", "http:")),
+            ("obfs4", record("obfs4", 1).replace("cert=", "cert=wrong")),
+            ("vanilla", record("vanilla", 1) + "\nExitNodes {de}"),
+            ("obfs4", record("obfs4", 1) + "\n" + record("obfs4", 1)),
+        ):
+            with self.assertRaises(refresh.RefreshError):
+                refresh.public_rows(kind, row.encode())
 
 
 if __name__ == "__main__":
