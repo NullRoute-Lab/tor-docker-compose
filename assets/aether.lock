@@ -1,0 +1,18 @@
+{
+  "inputs": {
+    "aarch64": "9641ad3fb918a67c0417ea4d64e352d348372f11027e84ebb4e17dc8e02c92f8",
+    "revision": "88393a60b4976f334446ce59f125fa7426fa4ec7",
+    "source": "95d46c307d8f607790ed707c3ab1bce12128e2575273ba69a014cf9ac02d8653",
+    "x86_64": "83e4461c42ce063cfa89e0c3ba4bebfbd9509fae539ca9b234c32bc3a574d465"
+  },
+  "license": "AGPL-3.0",
+  "origin": "https://github.com/CluvexStudio/Aether/releases/download/v2.5.0/",
+  "packaging": "Unmodified aether with its LICENSES, optional pt binaries excluded",
+  "source": "https://codeload.github.com/CluvexStudio/Aether/tar.gz/88393a60b4976f334446ce59f125fa7426fa4ec7",
+  "upstream_sha256": {
+    "SHA256SUMS.txt": "7ff4ef7e85bc270b808fb8f6966da011266262d86e6f36701445253f1291c2fa",
+    "aether-linux-aarch64-musl.tar.gz": "9641ad3fb918a67c0417ea4d64e352d348372f11027e84ebb4e17dc8e02c92f8",
+    "aether-linux-x86_64-musl.tar.gz": "83e4461c42ce063cfa89e0c3ba4bebfbd9509fae539ca9b234c32bc3a574d465"
+  },
+  "workflow_run": 48983271680
+}
