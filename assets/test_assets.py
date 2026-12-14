@@ -2,6 +2,7 @@ import io
 import json
 from pathlib import Path
 import tarfile
+import tempfile
 import unittest
 from unittest.mock import patch
 import zlib
@@ -40,10 +41,17 @@ class GuardTests(unittest.TestCase):
                 seed.verify(bad, key)
 
     def test_immutable_release(self):
-        response = json.dumps({"assets": [], "isDraft": False})
-        with patch("aether_release.subprocess.check_output", return_value=response):
-            with self.assertRaises(ValueError):
-                release.verify_release(Path("assets"), "test")
+        with tempfile.TemporaryDirectory() as directory:
+            release_dir = Path(directory)
+            artifact = release_dir / "candidate.tar.gz"
+            artifact.write_bytes(b"published bytes")
+            entry = {"name": artifact.name, "digest": "sha256:" + release.sha(artifact.read_bytes())}
+            response = json.dumps({"assets": [entry], "isDraft": False})
+            with patch("aether_release.subprocess.check_output", return_value=response):
+                self.assertFalse(release.verify_release(release_dir, "test"))
+                artifact.write_bytes(b"replacement bytes")
+                with self.assertRaisesRegex(ValueError, "release mismatch"):
+                    release.verify_release(release_dir, "test")
 
 
 if __name__ == "__main__":
