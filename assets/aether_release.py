@@ -190,6 +190,9 @@ def publish(out, version, digest):
         check(not verify_release(out, tag), "still draft")
     manifest = "".join(f"{sha((out / name).read_bytes())}  {name}\n"
                        for name in (BUNDLE.format(a) for a in ARCHES))
+    for arch in ARCHES:
+        binary = unpack((out / BUNDLE.format(arch)).read_bytes(), ["aether"])["aether"]
+        manifest += f"{sha(binary)}  aether-linux-{arch}-musl\n"
     Path("aether/assets.sha256").write_text(manifest)
     Path("aether/release.txt").write_text(tag + "\n")
     Path("assets/aether.lock").write_text((out / "PROVENANCE.json").read_text())
