@@ -32,7 +32,7 @@ RUN set -eu; \
 WORKDIR /usr/src/app
 
 # Install multitor
-ARG MULTITOR_REV=77103fb2d1cf5a3181c75a601f1bfc241cec3625
+ARG MULTITOR_REV=bebe0aa480f606fef43b12adef7070d3ab81a6bd
 RUN git init . && git remote add origin https://github.com/NullRoute-Lab/multitor.git && \
     git fetch --depth 1 origin "$MULTITOR_REV" && git checkout --detach FETCH_HEAD && \
     test "$(git rev-parse HEAD)" = "$MULTITOR_REV"
@@ -45,8 +45,10 @@ RUN chmod +x setup.sh && \
     sed -i 's/127.0.0.1:16379/0.0.0.0:16379/g' templates/haproxy-template.cfg
 
 # Copy the startup script
+COPY gate.cfg /etc/haproxy/gate.cfg
 COPY startup.sh /usr/local/bin/startup.sh
 RUN chmod +x /usr/local/bin/startup.sh
+
 
 # Expose the default HAProxy port
 EXPOSE 16379

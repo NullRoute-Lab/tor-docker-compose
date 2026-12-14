@@ -1,88 +1,145 @@
-name: Publish Compose project downloads
-
+name: Verify and promote Compose assets
 on:
-  push:
-    branches: [main, mirror/compose-assets-v1]
-    paths:
-      - assets/mirror.lock
-      - .github/workflows/compose-assets.yml
+  schedule:
+    - cron: '17 2 * * 2'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - assets/**
+      - aether/Dockerfile
+      - .github/workflows/compose-assets.yml
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: compose-assets-v1
+  group: compose-assets
   cancel-in-progress: false
 
 jobs:
-  mirror:
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TAG: compose-assets-v1
+  test_x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    outputs:
+      sha: ${{ steps.stage.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify and publish original archives
-        shell: bash
+      - name: Discover and authenticate release
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          out=$(mktemp -d)
-          manifest="$GITHUB_WORKSPACE/assets/mirror.lock"
-          verify_release() {
-            local downloaded
-            downloaded=$(mktemp -d)
-            gh release download "$TAG" --dir "$downloaded"
-            (cd "$downloaded" && sha256sum -c <(awk '{print $1 "  " $2}' "$manifest"))
-            cmp "$downloaded/PROVENANCE.txt" "$manifest"
-            diff "$downloaded/SHA256SUMS" <(awk '{print $1 "  " $2}' "$manifest")
-          }
-          if [[ $(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null) == false ]]; then
-            verify_release
+          python3 assets/aether_release.py stage "$RUNNER_TEMP/candidate" >> "$GITHUB_OUTPUT"
+      - name: Validate pins and exercise the native binary without network access
+        env:
+          VERSION: ${{ steps.stage.outputs.version }}
+          EXPECTED_ARCH: x86_64
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          python3 -m unittest discover -s assets -p 'test_*.py'
+          docker compose config --quiet
+          docker compose --profile aether config --quiet
+          bash assets/smoke_aether.sh "$RUNNER_TEMP/candidate" "$VERSION"
+
+  test_aarch64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    outputs:
+      sha: ${{ steps.stage.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Discover and authenticate release
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 assets/aether_release.py stage "$RUNNER_TEMP/candidate" >> "$GITHUB_OUTPUT"
+      - name: Validate pins and exercise the native binary without network access
+        env:
+          VERSION: ${{ steps.stage.outputs.version }}
+          EXPECTED_ARCH: aarch64
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          python3 -m unittest discover -s assets -p 'test_*.py'
+          docker compose config --quiet
+          docker compose --profile aether config --quiet
+          bash assets/smoke_aether.sh "$RUNNER_TEMP/candidate" "$VERSION"
+
+  promote:
+    if: github.repository == 'NullRoute-Lab/tor-docker-compose' && github.ref == 'refs/heads/main'
+    needs: [test_x86_64, test_aarch64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Recompute and match both tested manifests before release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ needs.test_x86_64.outputs.sha }}
+          ARM_SHA: ${{ needs.test_aarch64.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ $TESTED_SHA =~ ^[0-9a-f]{64}$ && $TESTED_SHA == "$ARM_SHA" ]]
+          python3 assets/aether_release.py promote "$RUNNER_TEMP/publish"
+      - name: Promote all client pins atomically or propose a protected-branch update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add -- aether/assets.sha256 aether/release.txt assets/aether.lock
+          if git diff --cached --quiet; then
+            echo "Current release and pins verified"
             exit 0
           fi
-          awk '{print $1 "  " $2}' "$manifest" > "$out/SHA256SUMS"
-          cp "$manifest" "$out/PROVENANCE.txt"
-          while read -r sha name url; do
-            curl --fail --location --silent --show-error --retry 3 "$url" -o "$out/$name"
-          done < "$manifest"
-          (cd "$out" && sha256sum -c SHA256SUMS)
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --latest=false \
-              --title 'Compose dependency mirror v1' --notes 'Original dependency archives and corresponding source or license files. See PROVENANCE.txt for origins and SHA256SUMS for integrity checks.'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config user.name 'github-actions[bot]'
+          git commit -m "Pin tested $(cat aether/release.txt)"
+          gh auth setup-git --hostname github.com
+          if ! git push origin HEAD:refs/heads/main; then
+            branch="mirror/aether-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            git push origin "HEAD:refs/heads/$branch"
+            gh pr create --base main --head "$branch" --title "Update verified Aether pins" \
+              --body "Both Linux platforms passed. Review and merge the complete pin set."
+            echo "::error::Manual review required before clients can use the release"
+            exit 1
           fi
-          gh release upload "$TAG" "$out"/* --clobber
-          verify_release
-          gh release edit "$TAG" --draft=false --latest=false
 
-  build:
-    needs: mirror
-    permissions:
-      contents: read
+  integration:
+    if: github.event_name != 'schedule'
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build project images and validate Tor templates
+      - name: Build current project images and validate shipped templates
         run: |
-          set -eu
-          docker compose config --quiet
-          docker compose --profile aether config --quiet
+          set -euo pipefail
           docker compose --profile aether build multitor2 aether2
           docker compose --profile aether run --rm --no-deps -T aether2 --version
           image=$(docker compose config --images multitor2)
           docker run --network none --rm --entrypoint sh -v "$PWD/multitor/templates:/templates:ro" "$image" -ec '
             test -x /usr/bin/conjure-client
             for template in /templates/tor/*.cfg; do
-              tor --verify-config -f "$template" --DisableNetwork 1 --SocksPort 9050 --DataDirectory /tmp/tor-test
+              tor --verify-config -f "$template" --DisableNetwork 1 --SocksPort 9050 --DataDirectory /tmp/tor-test >/dev/null 2>&1 || exit 1
             done'
           docker build -t compose-check-warp ./warp
           docker build -t compose-check-dpyproxy ./dpyproxy

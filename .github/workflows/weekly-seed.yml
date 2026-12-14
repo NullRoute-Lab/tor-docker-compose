@@ -1,66 +1,20 @@
-name: Weekly Cloud Cache Seeding
-
+name: Verify signed Psiphon seed
 on:
   schedule:
-    - cron: '0 0 * * 0' # Every Sunday at midnight
-  workflow_dispatch: # Allow manual triggering
+    - cron: '21 1 * * 0'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: verify-seed
+  cancel-in-progress: false
 
 jobs:
-  seed:
-    runs-on: ubuntu-latest
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Patch configs for Direct Cloud Seeding
-        run: |
-          # Remove upstream proxy from Psiphon config ONLY in the runner.
-          # GitHub Actions has open internet, so Psiphon can seed instantly!
-          sed -i '/UpstreamProxyUrl/d' psiphon/psiphon.config
-
-      - name: Start Psiphon and Fetch Cache Directly
-        run: |
-          # Since Psiphon now connects directly, we don't need to pre-warm Tor!
-          TOR_INSTANCES=2 docker compose up -d psiphon2
-          echo "Waiting 90 seconds for Psiphon to download the cache via direct connection..."
-          sleep 90
-          echo "=== PSIPHON LOGS ==="
-          docker logs psiphon2 || true
-
-      - name: Gracefully stop containers
-        run: |
-          # Stop containers to flush data and release file locks
-          docker compose stop
-
-      - name: Seed files
-        run: |
-          mkdir -p psiphon-seed
-          sudo cp -r ./psiphon/ca.psiphon.PsiphonTunnel.tunnel-core ./psiphon-seed/ 2>/dev/null || true
-          sudo chown -R runner:docker ./psiphon-seed
-
-      - name: Clean up environment
-        run: |
-          # Fix permissions so git can modify the files
-          sudo chown -R runner:docker ./psiphon docker-compose.yml
-          # Restore the original files so they don't get committed
-          git checkout docker-compose.yml
-          git checkout psiphon/psiphon.config
-          docker compose down -v
-
-      - name: Commit and push changes
-        run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add psiphon-seed/
-          # Only commit if there are changes
-          if git diff --staged --quiet; then
-            echo "No changes to commit."
-          else
-            git commit -m "chore: Weekly Cloud Cache Seeding [skip ci]"
-            git push origin HEAD
-          fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 assets/check_seed.py --compare-current

@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-set -e
-
-echo "Starting local relay scan..."
-cd utils/tor-relay-scanner/
-bash start.sh
-
-echo "Updating templates..."
-cd ../../
-bash update_templates.sh
-
-echo "Restarting multitor2 to apply fresh relays..."
-docker restart multitor2
-
-echo "Done!"
+# Compatibility entry point. No relay sweep or service restart.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+unset DOCKER_CONTEXT
+export DOCKER_HOST=unix:///var/run/docker.sock
+exec 8>maintenance.lock
+flock -n 8 || exit 0
+inspect='{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.Image}}'
+initial=$(docker inspect --type container --format "$inspect" multitor2)
+read -r id status _ image <<< "$initial"
+[[ $status == running && ! -e stopped ]] || exit 0
+target=multitor/templates/tor
+if [[ -d pool/tor ]]; then target=pool/tor; fi
+python3 -B utils/refresh_bridges.py --template-dir "$target" --tor-image "$image" "$@"
+[[ $(docker inspect --type container --format "$inspect" multitor2) == "$initial" && ! -e stopped ]] || exit 0
+if [[ $target == pool/tor ]]; then
+    python3 -B utils/select_bridges.py "$PWD" "$image" --container "$id"
+fi

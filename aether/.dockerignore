@@ -1,1 +1,3 @@
-config/
+*
+!assets.sha256
+!release.txt
