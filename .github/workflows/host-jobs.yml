@@ -1,0 +1,22 @@
+name: Verify host maintenance
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: host-jobs-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -B -m unittest discover -s tests
+          python3 -B -m unittest discover -s assets
+          shellcheck -S warning ops/stack ops/install-timers.sh run_local_scan.sh warp/start.sh multitor/startup.sh
+          docker compose --profile '*' config --quiet

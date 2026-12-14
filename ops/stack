@@ -1,0 +1,44 @@
+#!/bin/bash
+# Keep manual intent separate from a container's transient health.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")/.."
+unset DOCKER_CONTEXT
+export DOCKER_HOST=unix:///var/run/docker.sock
+stack() { docker compose -f stack.json "$@"; }
+case ${1:-status} in
+    daily|weekly|daily-retry|weekly-retry)
+        task=${1%-retry}
+        marker=".pending-$task"
+        exec 9>".scheduler-$task.lock"
+        flock -w 1800 9
+        if [[ $1 == *-retry ]]; then
+            [[ -f $marker ]] || exit 0
+            export REMOTE_ONLY=1
+        fi
+        touch "$marker"
+        if [[ $task == daily ]]; then
+            bash run_local_scan.sh
+        else
+            python3 -B ops/weekly.py
+        fi
+        rm -f "$marker" ;;
+    status) stack ps -a ;;
+    logs) docker logs --tail 60 multitor2 ;;
+    stop|start|retry)
+        if [[ $1 == stop ]]; then touch stopped; fi
+        exec 8>maintenance.lock
+        flock -w 120 8
+        case $1 in
+            stop) stack stop -t 25 nr-ingress nr-warp2 nr-aether2 nr-psiphon2 nr-multitor2 ;;
+            start)
+                rm -f stopped
+                stack up -d --no-build --pull never --no-deps nr-multitor2 nr-ingress nr-psiphon2 nr-aether2 nr-warp2 ;;
+            retry)
+                case ${2:-} in
+                    warp2|aether2|psiphon2) [[ ! -e stopped ]] && stack restart --no-deps "nr-$2" ;;
+                    *) exit 64 ;;
+                esac ;;
+        esac ;;
+    *) exit 64 ;;
+esac

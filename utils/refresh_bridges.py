@@ -183,10 +183,15 @@ def public_rows(kind, data):
 
 
 class Collector:
-    def __init__(self, directory):
+    def __init__(self, directory, cache=None):
         self.directory = directory
+        self.cache = cache
+        self.metadata = None
+        self.downloads = 0
         if directory:
             self.rev = commit_id(self.git("rev-parse", "HEAD").decode().strip())
+        elif cache:
+            self.check_publication(cache)
         else:
             obj = json.loads(download(f"{API}/git/ref/heads/main"))["object"]
             self.rev = commit_id(obj["sha"])
@@ -197,18 +202,43 @@ class Collector:
             require(runs and runs[0]["conclusion"] == "success", "no recent feed check")
             checked = datetime.fromisoformat(runs[0]["updated_at"].replace("Z", "+00:00"))
             age = datetime.now(timezone.utc) - checked
-            require(timedelta(minutes=-10) <= age <= timedelta(days=3), "stale feed check")
+            require(timedelta(minutes=-10) <= age <= timedelta(days=10), "stale feed check")
             self.require_ancestor(commit_id(runs[0]["head_sha"]))
+
+    def check_publication(self, cache):
+        # Fetch commit and tree metadata only. Git proves ancestry and blob
+        # identity without the anonymous REST quota or a deployed credential.
+        repo = cache / "refs.git"
+        require(not repo.is_symlink(), "invalid metadata directory")
+        if not repo.exists():
+            run(["git", "init", "--bare", "--quiet", repo])
+        self.metadata = repo
+        remote = "https://github.com/NullRoute-Lab/Tor-Bridges-Collector.git"
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https"}
+        run(["git", "-C", repo, "-c", "credential.helper=", "-c", "http.followRedirects=false",
+             "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--atomic", "--no-tags",
+             "--filter=blob:none", "--no-recurse-submodules", remote,
+             "refs/heads/main:refs/heads/main", "refs/heads/feed-status:refs/heads/feed-status"], env=env)
+        self.rev = commit_id(self.git("rev-parse", "refs/heads/main").decode().strip())
+        status = commit_id(self.git("rev-parse", "refs/heads/feed-status").decode().strip())
+        raw = download(f"{RAW}/{status}/status.json")
+        require(len(raw) < 2048, "oversize status")
+        receipt = json.loads(raw)
+        require(receipt["revision"] == self.rev, "published revision not yet checked")
+        checked = datetime.fromisoformat(receipt["checked_at"].replace("Z", "+00:00"))
+        age = datetime.now(timezone.utc) - checked
+        require(timedelta(minutes=-10) <= age <= timedelta(days=10), "stale weekly check")
+        self.feed_digest = receipt["feed_sha256"]
 
     def git(self, *args):
         # Offline mode must not trigger lazy fetches in partial clones.
-        return run(["git", "--no-replace-objects", "-C", self.directory, *args],
+        return run(["git", "--no-replace-objects", "-C", self.directory or self.metadata, *args],
                    env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""})
 
     def require_ancestor(self, previous):
         if previous == self.rev:
             return
-        if self.directory:
+        if self.directory or self.metadata:
             self.git("merge-base", "--is-ancestor", previous, self.rev)
         else:
             comparison = json.loads(download(f"{API}/compare/{previous}...{self.rev}?per_page=1"))
@@ -217,7 +247,15 @@ class Collector:
 
     def lists(self, rev):
         rev = commit_id(rev)
-        if self.directory:
+        if self.metadata:
+            blobs = {}
+            paths = ["feed.json", *("bridges-" + k for k in KINDS)]
+            for row in self.git("ls-tree", rev, "--", *paths).decode().splitlines():
+                info, name = row.split("\t", 1)
+                mode, kind, sha = info.split()
+                if (mode, kind) == ("100644", "blob"):
+                    blobs[name] = (sha, None)
+        elif self.directory:
             blobs = {}
             paths = ["feed.json", *("bridges-" + k for k in KINDS)]
             for row in self.git("ls-tree", "-l", rev, "--", *paths).decode().splitlines():
@@ -232,18 +270,43 @@ class Collector:
                      if x["type"] == "blob" and x["mode"] == "100644"}
 
         def read(name):
-            require(name in blobs and 0 < blobs[name][1] <= LIMIT, "missing or unsafe Collector file")
-            data = self.git("show", f"{rev}:{name}") if self.directory else download(f"{RAW}/{rev}/{name}")
-            header = f"blob {len(data)}\0".encode()
-            sha = hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
-            require((sha, len(data)) == blobs[name], "Collector blob mismatch")
+            require(name in blobs and (blobs[name][1] is None or 0 < blobs[name][1] <= LIMIT), "missing or unsafe Collector file")
+            def matches(value):
+                header = f"blob {len(value)}\0".encode()
+                sha = hashlib.sha1(header + value, usedforsecurity=False).hexdigest()
+                return sha == blobs[name][0] and blobs[name][1] in (None, len(value)) and 0 < len(value) <= LIMIT
+
+            # Git tree mode and size are checked even for an existing object.
+            # Unrelated changes and weekly checks leave cached datasets untouched.
+            obj = commit_id(blobs[name][0])
+            if self.cache:
+                path = self.cache / obj
+                if (not path.is_symlink() and path.is_file() and path.stat().st_size <= LIMIT):
+                    data = path.read_bytes()
+                    if matches(data):
+                        return data
+            if self.directory:
+                data = self.git("show", f"{rev}:{name}")
+            else:
+                data = download(f"{RAW}/{rev}/{name}")
+                self.downloads += int(name.startswith("bridges-"))
+            require(matches(data), "Collector blob mismatch")
+            if self.cache:
+                with tempfile.NamedTemporaryFile(dir=self.cache, delete=False) as tmp:
+                    tmp.write(data)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                os.replace(tmp.name, path)
             return data
 
         if rev == LEGACY:
             # Historic pre-manifest rows are only a subtraction baseline.
             # The first-party floor prevents promoting this as a candidate.
             return {k: read("bridges-" + k).decode("ascii").splitlines() for k in KINDS}
-        manifest = json.loads(read("feed.json"))
+        feed = read("feed.json")
+        if self.metadata and rev == self.rev:
+            require(hashlib.sha256(feed).hexdigest() == self.feed_digest, "unchecked feed manifest")
+        manifest = json.loads(feed)
         require(manifest["schema"] == 1, "unsupported feed format")
         commit_id(manifest["upstream_sha"])
         lists = {}
@@ -430,7 +493,10 @@ def refresh(args):
             print("Restored previous bridge generation")
             return True
 
-        source = Collector(args.collector_dir)
+        cache = parent / ".collector-objects"
+        require(not cache.is_symlink(), "invalid cache path")
+        cache.mkdir(mode=0o700, exist_ok=True)
+        source = Collector(args.collector_dir, cache)
         source.require_ancestor(FLOOR)
         marker = parent / MARKER
         if not marker.exists():
@@ -443,6 +509,7 @@ def refresh(args):
             baseline = incoming if previous == source.rev else source.lists(previous)
         else:
             baseline = {kind: migration(parent, kind) for kind in KINDS}
+        print("Downloaded bridge lists:", getattr(source, "downloads", 0))
         layer = parent / PRIVATE
         private = json.loads(layer.read_text()) if layer.exists() else {}
         overlay = {}

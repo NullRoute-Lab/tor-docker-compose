@@ -267,3 +267,25 @@ class DownloadTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VersionTest(unittest.TestCase):
+    def test_weekly_grace_and_cache_repair(self):
+        fixture = DownloadTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        from datetime import timedelta
+        fixture.checked = (datetime.now(timezone.utc) - timedelta(days=9)).isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            collector = refresh.Collector(None)
+            collector.cache = Path(tmp)
+            original = collector.lists(collector.rev)
+            self.assertEqual(collector.downloads, 4)
+            self.assertEqual(collector.lists(collector.rev), original)
+            self.assertEqual(collector.downloads, 4)
+            (collector.cache / fixture.tree[0]["sha"]).write_bytes(b"bad")
+            self.assertEqual(collector.lists(collector.rev), original)
+            self.assertEqual(collector.downloads, 5)
+        fixture.checked = (datetime.now(timezone.utc) - timedelta(days=11)).isoformat()
+        with self.assertRaises(refresh.RefreshError):
+            refresh.Collector(None)

@@ -46,7 +46,7 @@ start a stopped service. It no longer runs the historical relay sweep, changes
 the Onionoo cache or restarts the stack. The legacy scanner entry point
 delegates to the same guard. The packaged pyz is unused. Public feed generation
 is reviewed in [Collector](https://github.com/NullRoute-Lab/Tor-Bridges-Collector).
-The four files, Git tree and manifest must agree. Refresh checks the last
+The weekly publisher and ten-day freshness gate allow three days of grace. See [host jobs](ops/README.md). Refresh checks the last
 successful feed job separately from the commit age. Offline operation keeps
 the last working files. An offline reviewed Git checkout is supported with
 `--collector-dir PATH`. Review losses above 5% before approving a specific SHA.
