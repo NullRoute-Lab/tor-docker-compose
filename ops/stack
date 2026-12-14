@@ -14,7 +14,7 @@ case ${1:-status} in
         flock -w 1800 9
         if [[ $1 == *-retry ]]; then
             [[ -f $marker ]] || exit 0
-            export REMOTE_ONLY=1
+            if [[ ! -e .pending-selection ]]; then export REMOTE_ONLY=1; fi
         fi
         touch "$marker"
         if [[ $task == daily ]]; then
@@ -28,7 +28,8 @@ case ${1:-status} in
     stop|start|retry)
         if [[ $1 == stop ]]; then touch stopped; fi
         exec 8>maintenance.lock
-        flock -w 120 8
+        # A deliberate stop must outlive a long fetch or a validation timeout.
+        if [[ $1 == stop ]]; then flock 8; else flock -w 120 8; fi
         case $1 in
             stop) stack stop -t 25 nr-ingress nr-warp2 nr-aether2 nr-psiphon2 nr-multitor2 ;;
             start)
@@ -36,7 +37,11 @@ case ${1:-status} in
                 stack up -d --no-build --pull never --no-deps nr-multitor2 nr-ingress nr-psiphon2 nr-aether2 nr-warp2 ;;
             retry)
                 case ${2:-} in
-                    warp2|aether2|psiphon2) [[ ! -e stopped ]] && stack restart --no-deps "nr-$2" ;;
+                    warp2|aether2|psiphon2)
+                        [[ ! -e stopped ]] || exit 1
+                        id=$(stack ps -q --status running "nr-$2")
+                        [[ -n $id ]] || exit 1
+                        docker restart "$id" ;;
                     *) exit 64 ;;
                 esac ;;
         esac ;;

@@ -50,6 +50,19 @@ def status(name):
     return c["Id"], c["State"]["StartedAt"], c["Image"]
 
 
+def dependency_unchanged(name, core):
+    return name == "warp2" or status("multitor2") == core
+
+
+def candidate_failed(name):
+    """Distinguish a known restart loop or OOM from a possible operator stop."""
+    c = json.loads(docker("inspect", "--type", "container", name))[0]
+    state = c["State"]
+    return (not STOP.exists() and not state["Paused"]
+            and c["Config"]["Labels"].get("com.docker.compose.service") == "nr-" + name
+            and (state["Restarting"] or state["OOMKilled"]))
+
+
 def healthy(name):
     for port in PORTS[name]:
         proto = "http" if port == 9080 else "socks5h"
@@ -75,6 +88,44 @@ def revision():
     return ref[0]
 
 
+def staged_image(name, approved, current, stage):
+    """Reuse only an image tested by this installer against this exact base."""
+    cache = ROOT / ".runtime"
+    cache.mkdir(mode=0o700, exist_ok=True)
+    record = cache / (name + ".json")
+    # Invalidate the receipt on a platform, base, policy or release change.
+    policy = hashlib.sha256()
+    for path in sorted((ROOT / "ops").glob("weekly*.py")):
+        policy.update(hashlib.sha256(path.read_bytes()).digest())
+    key = [name, platform.machine(), current, approved, policy.hexdigest()]
+    if record.is_file() and not record.is_symlink() and record.stat().st_size <= 1024:
+        try:
+            saved = json.loads(record.read_bytes())
+            candidate = saved["image"]
+            digest = hashlib.sha256(json.dumps(key + [candidate]).encode()).hexdigest()
+            if DIGEST.fullmatch(candidate) and saved["digest"] == digest:
+                tag = f"local/{name}:" + candidate[7:]
+                if aether.inspect(tag, platform.machine()) == candidate:
+                    print(name, "reusing verified candidate")
+                    return tag
+        except (ValueError, KeyError, TypeError):
+            pass  # Corrupt receipt or removed image. Restage and recheck all pins.
+    new = stage(approved, current)
+    if new == current:
+        return None
+    if not DIGEST.fullmatch(new):
+        raise ValueError("invalid candidate image")
+    tag = f"local/{name}:" + new[7:]
+    docker("tag", new, tag)
+    if aether.inspect(tag, platform.machine()) != new:
+        raise ValueError("staged tag changed")
+    digest = hashlib.sha256(json.dumps(key + [new]).encode()).hexdigest()
+    tmp = record.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"image": new, "digest": digest}))
+    os.replace(tmp, record)
+    return tag
+
+
 def resolve(name, image, current):
     if name != "psiphon2":
         if name == "warp2":
@@ -83,18 +134,16 @@ def resolve(name, image, current):
             from weekly_core import stage
         else:
             stage = aether.stage
-        new = stage(revision(), current)
-        if current == new:
-            return image
-        tag = f"local/{name}:" + new[7:]
-        docker("tag", new, tag)
-        return tag
+        return staged_image(name, revision(), current, stage) or image
     raw = docker("buildx", "imagetools", "inspect", "--raw", PSI + ":latest", timeout=100)
     tag = manifest(raw, platform.machine())
     print("Psiphon index", hashlib.sha256(raw).hexdigest(), "platform", tag.split("@")[1])
     if tag != image:
-        docker("pull", tag, timeout=240)
-        metadata = json.loads(docker("image", "inspect", tag))[0]
+        try:
+            metadata = json.loads(docker("image", "inspect", tag))[0]
+        except subprocess.CalledProcessError:
+            docker("pull", tag, timeout=240)
+            metadata = json.loads(docker("image", "inspect", tag))[0]
         if (metadata["Architecture"] != aether.PLATFORMS[platform.machine()][0] or
                 metadata["Os"] != "linux" or tag not in metadata["RepoDigests"]):
             raise ValueError("unexpected image")
@@ -120,11 +169,6 @@ def up(service):
 def core_update(prior, proposed, initial, slot):
     # Snapshot before allowing the new launcher to touch any state.
     # An idle host may still have the internal Psiphon and MASQUE streams.
-    if not healthy("multitor2"):
-        raise ValueError("no healthy preflight route")
-    for port in (26378, 2080, 9080, 1819):
-        if command("ss", "-Hnt", "state", "established", "sport", "=", f":{port}").strip():
-            raise ValueError("active proxy sessions")
     cfg = copy.deepcopy(prior)
     svc = "nr-multitor2"
     cfg["services"][svc]["image"] = proposed
@@ -135,9 +179,9 @@ def core_update(prior, proposed, initial, slot):
     docker("tag", initial[2], "recovery/multitor2:" + initial[2][7:31])
     if status("multitor2") != initial:
         return
-    docker("stop", "-t", "30", initial[0])
     interrupted = False
     try:
+        docker("stop", "-t", "30", initial[0])
         docker("run", "--rm", "--network=none", "--entrypoint", "sh",
                "-v", old + ":/old:ro", "-v", new + ":/new", initial[2], "-ec",
                'test -z "$(ls -A /new)"; cp -a /old/. /new/; chmod 700 /new', timeout=150)
@@ -148,8 +192,8 @@ def core_update(prior, proposed, initial, slot):
         for _ in range(24):
             time.sleep(15)
             if STOP.exists() or not status("multitor2"):
-                interrupted = True
-                raise ValueError("manual stop")
+                interrupted = STOP.exists() or not candidate_failed("multitor2")
+                raise ValueError("core not running")
             if healthy("multitor2"):
                 print("Verified new core", proposed)
                 return
@@ -163,6 +207,12 @@ def core_update(prior, proposed, initial, slot):
 
 def rollout(name, prior, proposed, initial, core):
     service = "nr-" + name
+    if not healthy(name) or not dependency_unchanged(name, core) or status(name) != initial:
+        raise ValueError("service changed or not healthy")
+    if name == "multitor2":
+        for port in (26378, 2080, 9080, 1819):
+            if command("ss", "-Hnt", "state", "established", "sport", "=", f":{port}").strip():
+                raise ValueError("active proxy sessions")
     # Stage into a fresh state directory. No candidate can write to the previous DB.
     slot = ROOT / "revisions" / (name + "-" + str(time.time_ns()))
     slot.mkdir(parents=True, mode=0o700)
@@ -184,14 +234,12 @@ def rollout(name, prior, proposed, initial, core):
             raise ValueError("upstream changed")
         next(v for v in cfg["services"]["nr-psiphon-seeder"]["volumes"]
              if v["target"] == "/config")["source"] = str(data)
-    if not healthy(name) or status("multitor2") != core or status(name) != initial:
-        raise ValueError("service changed or not healthy")
     docker("tag", initial[2], "recovery/" + name + ":" + initial[2][7:31])
-    if status(name) != initial or status("multitor2") != core:
+    if status(name) != initial or not dependency_unchanged(name, core):
         return
     interrupted = False
-    docker("stop", "-t", "25", initial[0])
     try:
+        docker("stop", "-t", "25", initial[0])
         # Docker cp reads even a stopped, root-owned client identity. Extract
         # without privileged ownership and reject links, devices and traversal.
         import io
@@ -220,31 +268,31 @@ def rollout(name, prior, proposed, initial, core):
             command(ROOT / "bin/bbolt", "check", db, timeout=90)
             if (data / "psiphon.config").read_bytes() != (old / "psiphon.config").read_bytes():
                 raise ValueError("config mismatch")
-        if STOP.exists() or status("multitor2") != core:
+        if STOP.exists() or not dependency_unchanged(name, core):
             raise ValueError("intent changed")
         install(cfg)
-        if STOP.exists() or status("multitor2") != core:
+        if STOP.exists() or not dependency_unchanged(name, core):
             raise ValueError("stop during installation")
         up(service)
         for _ in range(10):
             time.sleep(15)
             if STOP.exists() or not status(name):
-                interrupted = True
-                raise ValueError("client stopped")
+                interrupted = STOP.exists() or not candidate_failed(name)
+                raise ValueError("client not running")
             if healthy(name):
                 print(name, "verified", proposed)
                 return
         raise ValueError("health check failed")
     except BaseException:
         install(prior)
-        if not interrupted and not STOP.exists() and status("multitor2") == core:
+        if not interrupted and not STOP.exists() and dependency_unchanged(name, core):
             up(service)
             print(name, "restored previous version")
         raise
 
 
 def update(name):
-    core = status("multitor2")
+    core = None if name == "warp2" else status("multitor2")
     if not core and name != "warp2":
         return
     original = status(name)
