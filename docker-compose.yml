@@ -1,113 +1,134 @@
-version: "3.8"
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: {max-size: "2m", max-file: "2"}
+  security_opt: ["no-new-privileges:true"]
 
 services:
-  # tor2:
-  #   image: wizardrysteamworks/tor-snowflake:latest
-  #   container_name: tor2
-  #   restart: always
-  #   # Expose only to host's loopback
-  #   ports:
-  #     - "9050:9050"   # Tor SOCKS
-  #     - "9053:9053"   # Tor control (optional)
-  #   volumes:
-  #     - ./tor/etc:/run/tor/config:Z
-  #     - ./tor/data:/run/tor/data:Z
-
   multitor2:
-    # Note: rebuild this frequently as newer snowflake clients offer more stealth
+    <<: *service
     build: ./multitor
+    image: ${TOR_IMAGE:-local/multitor:built}
     container_name: multitor2
-    ports:
-      - "26378:16378" # Custom Load-balancer
-      - "26379:16379" # Maps host port 16379 to container port 16379 (HAProxy)
-      - "26380:16380" # HAProxy Stats
+    init: true
+    stop_grace_period: 30s
+    ports: ["127.0.0.1:26378:16378"]
+    networks: [outside, chain]
     volumes:
-      - ./multitor/templates:/usr/src/app/templates:Z # Maps custom templates from host to container
+      - ./multitor/templates:/usr/src/app/templates:ro,Z
+      - torstate:/var/lib/multitor
+    tmpfs:
+      - /var/log/tor:size=48m
+      - /tmp:size=32m
     environment:
-      ## More Instances = More Untracability + More Chance Of Good Circuits & Less Top_N_Proxies = Better Ping & Balanced Top_N_Proxies = More Speed Due To Good Circuits Concurrency
-      ## For Time-Sensitive Stuff Such As Gaming And Realtime Messaging Better To Use Ping Check & For Speed-Sensitive Stuff Better To Use Download Check (TODO: Two Separate Socks5 Server)
-      - TOR_INSTANCES=${TOR_INSTANCES:-26} # Default number of Tor instances, can be overridden in .env file or by CLI, 2x number of templates for default is preferred, 4x number of templates for high-restricted networks is preferred, for custom cases such as snowflake only or snowflake + relay scanner only you would assign high quantity for maximum chance of connection, regardless of number of instances the maximum bootstrap time is 30 minutes.
-      - PROXY_MODE=custom_lb # Proxy Mode Options: socks, custom_lb
-      - LB_Top_N_Proxies=${LB_Top_N_Proxies:-4} # number of proxies to roundrobin for custom_lb, for networks with high interrupts and dpi the higher number is better but it may affect speed inversely
-      # - LB_Algorithm=sequential # sequential algorithm will retry each request sequentially sorted by check mode
-      - LB_Check_Mode=1 # 0 = ping check, 1 = download check, ping might be a better choice for networks with high interrupts and dpi
-    cap_add:
-      - NET_ADMIN # Required by Tor for some operations, and potentially by HAProxy/Privoxy.
-    restart: always
-  # cpuset: "0"
-  # deploy:
-  #   resources:
-  #     limits:
-  #       # Hard Ceiling: Never Exceed N CPU Cores (Default is No Limit)
-  #       cpus: '2' # Fix Race Condition
-  #     # reservations:
-  #     #  # Lower Priority Than Default Processes (Default is 1024)
-  #     #    cpu_shares: 512
-  
-  # dpyproxy2:
-  #   build: ./dpyproxy
-  #   ports:
-  #     - "4433:4433" # Proxy-Server
-  #   restart: always
-  #   command: ["--frag_size", "20", "--debug", "--port", "4433", "--host", "0.0.0.0"]
-  
+      TOR_INSTANCES: "${TOR_INSTANCES:-5}"
+      TOR_TEMPLATE_OFFSET: "${TOR_TEMPLATE_OFFSET:-0}"
+      PROXY_MODE: custom_lb
+      LB_Top_N_Proxies: "${LB_Top_N_Proxies:-4}"
+      LB_Check_Mode: "${LB_Check_Mode:-1}"
+      LB_MAX_CLIENTS: "${LB_MAX_CLIENTS:-64}"
+      LB_BACKLOG: "${LB_BACKLOG:-64}"
+      LB_CONNECT_TIMEOUT: "25"
+      LB_IDLE_TIMEOUT: "${LB_IDLE_TIMEOUT:-900}"
+    pids_limit: ${TOR_PIDS:-512}
+    mem_limit: ${TOR_MEMORY:-3g}
+    ulimits:
+      nofile: {soft: 4096, hard: 8192}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import json,time,sys; d=json.load(open('/run/multitor-health.json')); sys.exit(not d['healthy_ports'] or time.time()-d['updated']>180)"]
+      interval: 60s
+      timeout: 8s
+      retries: 3
+      start_period: 10m
+
   psiphon-seeder:
-    image: alpine:latest
+    image: ${SEED_IMAGE:-alpine:3.22}
     container_name: psiphon_seeder
+    network_mode: none
+    user: "1000:1000"
     volumes:
-      - ./psiphon:/config:Z
-      - ./psiphon-seed:/seed:ro
-    command: ["/bin/sh", "-c", "if [ ! -f /config/ca.psiphon.PsiphonTunnel.tunnel-core/remote_server_list ] && [ -d /seed/ca.psiphon.PsiphonTunnel.tunnel-core ]; then echo 'Cold start detected. Injecting cache...'; cp -r /seed/* /config/ 2>/dev/null || true; chown -R 1000:1000 /config 2>/dev/null || true; fi"]
+      - ./psiphon:/config:z
+      - ./psiphon-seed:/seed:ro,z
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        dir=ca.psiphon.PsiphonTunnel.tunnel-core
+        cd /config
+        if [ -e "$$dir" ] || [ -L "$$dir" ]; then exit 0; fi
+        src="/seed/$$dir/remote_server_list"
+        [ -f "$$src" ] && [ ! -L "$$src" ] || exit 0
+        tmp=$$(mktemp -d .seed.XXXXXXXX)
+        trap 'rm -rf "$$tmp"' EXIT
+        cp "$$src" "$$tmp/remote_server_list"
+        echo "2e1ce174292d7ce7088ad71f1bc6ec8456c69451bbdb30408bd929d06f5a2e0a  $$tmp/remote_server_list" | sha256sum -c - >/dev/null || exit 0
+        mv -nT "$$tmp" "$$dir"
     restart: "no"
 
   psiphon2:
-    image: swarupsengupta2007/psiphon:latest
+    <<: *service
+    image: ${PSIPHON_IMAGE:-swarupsengupta2007/psiphon@sha256:3cf186a38868eb89d23c6c53357565df935dd91a50dec1117e44fab29262aedc}
     container_name: psiphon2
     depends_on:
-      multitor2:
-        condition: service_started
-      psiphon-seeder:
-        condition: service_completed_successfully
+      multitor2: {condition: service_started}
+      psiphon-seeder: {condition: service_completed_successfully}
+    networks: [chain]
     environment:
-      - PUID=1000
-      - PGID=1000
-    volumes:
-      - ./psiphon:/config:Z
-    ports:
-      - "2080:1080"   # Psiphon SOCKS
-      - "9080:8080"   # Psiphon HTTP
-    restart: always
+      PUID: "1000"
+      PGID: "1000"
+      UPSTREAM_PROXY: socks5://multitor2:16378
+    volumes: ["./psiphon:/config:z"]
+    pids_limit: 96
+    mem_limit: 256m
 
   aether2:
+    <<: *service
     profiles: ["aether"]
     build: ./aether
-    depends_on:
-      - multitor2
+    depends_on: [multitor2]
+    networks: [chain]
     environment:
       AETHER_SOCKS: "0.0.0.0:1819"
       AETHER_UPSTREAM: "socks5://multitor2:16378"
       AETHER_QUICK_RECONNECT: "1"
-      AETHER_LOG_LEVEL: "info"
+      AETHER_LOG_LEVEL: "warn"
     command: ["--masque", "--h2", "--turbo", "-4", "--config", "/config/aether.toml"]
-    volumes:
-      - ./aether/config:/config:Z
+    volumes: ["./aether/config:/config:Z"]
+    pids_limit: 96
+    mem_limit: 256m
+
+  ingress:
+    <<: *service
+    image: ${TOR_IMAGE:-local/multitor:built}
+    entrypoint: ["haproxy", "-W", "-db", "-f", "/etc/haproxy/gate.cfg"]
+    depends_on: [multitor2]
+    networks: [chain, front]
+    cap_drop: [ALL]
     ports:
+      - "127.0.0.1:2080:1080"
+      - "127.0.0.1:9080:8080"
       - "127.0.0.1:1819:1819"
-    restart: unless-stopped
+    pids_limit: 64
+    mem_limit: 96m
 
-  # Note 1: Doesn't Work As Tor Socks5 Doesn't Support UDP Protocol.
-  # Note 2: But It May Work With Psiphon
-  # warp2:
-  #   build: ./warp
-  #   container_name: warp2
-  #   depends_on:
-  #     - psiphon2
-  #   ports:
-  #     - "9086:8086"   # WARP SOCKS5 Proxy
-  #   cap_add:
-  #     - NET_ADMIN     # Required to create TUN device and manage routing
-  #   devices:
-  #     - /dev/net/tun  # Required to mount the TUN device
-  #   restart: always
+  warp2:
+    <<: *service
+    profiles: ["warp"]
+    build: ./warp
+    networks: [independent]
+    volumes: ["./warp/config:/config:Z"]
+    ports: ["127.0.0.1:9086:8086"]
+    cap_drop: [ALL]
+    pids_limit: 96
+    mem_limit: 192m
 
-  ### Note: UDP VPN Services Such As Wireguard And OpenVPN UDP Can't Be Used Due to Tor Socks5 Lack Of UDP Support; Only TCP VPNs Such As OpenVPN TCP And SSH And TCP Proxies Will Work. ###
+volumes:
+  torstate:
+networks:
+  outside:
+  chain:
+    internal: true
+  front:
+  independent:

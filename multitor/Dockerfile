@@ -45,10 +45,10 @@ RUN chmod +x setup.sh && \
     sed -i 's/127.0.0.1:16379/0.0.0.0:16379/g' templates/haproxy-template.cfg
 
 # Copy the startup script
+COPY gate.cfg /etc/haproxy/gate.cfg
 COPY startup.sh /usr/local/bin/startup.sh
 RUN chmod +x /usr/local/bin/startup.sh
 
-LABEL io.github.nullroute-lab.multitor.reload="hup"
 
 # Expose the default HAProxy port
 EXPOSE 16379

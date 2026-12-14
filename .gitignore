@@ -6,3 +6,15 @@ aether/config/
 multitor/templates/tor/.collector-revision
 multitor/templates/.bridge-refresh-*/
 utils/tor-relay-scanner/.scan-*/
+__pycache__/
+psiphon-seed/*/datastore/
+psiphon-seed/*/migration_complete
+warp/config/
+.runtime/
+*.log
+
+.collector-*
+pool/
+selection.json
+rotation.json
+previous-selection/
