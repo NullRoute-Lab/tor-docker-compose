@@ -29,6 +29,7 @@ services:
       LB_Check_Mode: "${LB_Check_Mode:-1}"
       LB_MAX_CLIENTS: "${LB_MAX_CLIENTS:-64}"
       LB_BACKLOG: "${LB_BACKLOG:-64}"
+      LB_HEALTH_INTERVAL: "${LB_HEALTH_INTERVAL:-180}"
       LB_CONNECT_TIMEOUT: "25"
       LB_IDLE_TIMEOUT: "${LB_IDLE_TIMEOUT:-900}"
     pids_limit: ${TOR_PIDS:-512}
@@ -43,28 +44,15 @@ services:
       start_period: 10m
 
   psiphon-seeder:
-    image: ${SEED_IMAGE:-alpine:3.22}
+    image: ${TOR_IMAGE:-local/multitor:built}
     container_name: psiphon_seeder
     network_mode: none
     user: "1000:1000"
     volumes:
       - ./psiphon:/config:z
       - ./psiphon-seed:/seed:ro,z
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        umask 077
-        dir=ca.psiphon.PsiphonTunnel.tunnel-core
-        cd /config
-        if [ -e "$$dir" ] || [ -L "$$dir" ]; then exit 0; fi
-        src="/seed/$$dir/remote_server_list"
-        [ -f "$$src" ] && [ ! -L "$$src" ] || exit 0
-        tmp=$$(mktemp -d .seed.XXXXXXXX)
-        trap 'rm -rf "$$tmp"' EXIT
-        cp "$$src" "$$tmp/remote_server_list"
-        echo "2e1ce174292d7ce7088ad71f1bc6ec8456c69451bbdb30408bd929d06f5a2e0a  $$tmp/remote_server_list" | sha256sum -c - >/dev/null || exit 0
-        mv -nT "$$tmp" "$$dir"
+      - ./assets/seed.py:/seed.py:ro,z
+    entrypoint: ["python3", "-B", "/seed.py"]
     restart: "no"
 
   psiphon2:
@@ -79,7 +67,9 @@ services:
       PUID: "1000"
       PGID: "1000"
       UPSTREAM_PROXY: socks5://multitor2:16378
-    volumes: ["./psiphon:/config:z"]
+    user: "1000:1000"
+    entrypoint: ["/bin/sh", "/client.sh"]
+    volumes: ["./psiphon:/config:z", "./assets/client.sh:/client.sh:ro,z"]
     pids_limit: 96
     mem_limit: 256m
 
@@ -94,7 +84,9 @@ services:
       AETHER_UPSTREAM: "socks5://multitor2:16378"
       AETHER_QUICK_RECONNECT: "1"
       AETHER_LOG_LEVEL: "warn"
-    command: ["--masque", "--h2", "--turbo", "-4", "--config", "/config/aether.toml"]
+      AETHER_PERF_PROFILE: "low"
+      AETHER_MAX_CLIENTS: "32"
+    command: ["--masque", "--h2", "--peer", "${AETHER_PEER:-162.159.198.2:443}", "--startup-secs", "75", "-4", "--config", "/config/aether.toml"]
     volumes: ["./aether/config:/config:Z"]
     pids_limit: 96
     mem_limit: 256m
@@ -114,6 +106,7 @@ services:
     mem_limit: 96m
 
   warp2:
+    user: "${PUID:-1000}:${PGID:-1000}"
     <<: *service
     profiles: ["warp"]
     build: ./warp

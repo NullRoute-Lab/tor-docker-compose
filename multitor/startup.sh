@@ -3,6 +3,7 @@ set -eu
 umask 077
 count=${TOR_INSTANCES:-5}
 [[ $count =~ ^[1-9][0-9]?$ ]] || exit 64
+# shellcheck disable=SC2329
 stop() {
     trap - TERM INT
     multitor --kill --user root >/dev/null 2>&1 || true

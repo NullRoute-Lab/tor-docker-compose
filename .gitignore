@@ -18,3 +18,6 @@ pool/
 selection.json
 rotation.json
 previous-selection/
+psiphon/preseed
+maintenance.lock
+stopped
